@@ -1,5 +1,10 @@
 """Build default GRPO and DAPO trainer configuration."""
 
+import json
+from pathlib import Path
+
+_PROFILE_FIELDS_PATH = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "cp3" / "profile_fields.json"
+
 
 def build_profile(name: str, out_dir: str, seed: int = 22) -> dict:
     """Trả dict mới chứa đúng kwargs GRPOConfig, xem slide 80–81.
@@ -21,13 +26,31 @@ def build_profile(name: str, out_dir: str, seed: int = 22) -> dict:
       mask_truncated_completions  bool; DAPO loại completion bị cắt khỏi loss
     Tên trường theo GRPOConfig của TRL 1.19.0.
     """
-    # Pseudo-code
-    # 1. Kiểm tra name, out_dir, seed -> ValueError.
-    # 2. config = bản sao các khóa chung trong tests/fixtures/cp3/profile_fields.json
-    # 3. Thêm output_dir, seed, fp16=False, bf16=False.
-    # 4. Thêm bốn khóa riêng theo name (loss_type, epsilon, epsilon_high,
-    #    mask_truncated_completions) theo những gì bạn hiểu về GRPO và DAPO.
-    raise NotImplementedError("TODO CP3: build_profile")
+    if name not in ("grpo", "dapo"):
+        raise ValueError("name must be 'grpo' or 'dapo'")
+    if not isinstance(out_dir, str) or not out_dir:
+        raise ValueError("out_dir must be a non-empty str")
+    if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
+        raise ValueError("seed must be a non-negative int")
+
+    config = json.loads(_PROFILE_FIELDS_PATH.read_text(encoding="utf-8"))
+    config["output_dir"] = out_dir
+    config["seed"] = seed
+    config["fp16"] = False
+    config["bf16"] = False
+
+    if name == "grpo":
+        config["loss_type"] = "grpo"
+        config["epsilon"] = 0.2
+        config["epsilon_high"] = 0.2
+        config["mask_truncated_completions"] = False
+    else:
+        config["loss_type"] = "dapo"
+        config["epsilon"] = 0.2
+        config["epsilon_high"] = 0.28
+        config["mask_truncated_completions"] = True
+
+    return config
 
 
 def reward_setup(name: str) -> tuple[list[str], list[float]]:
@@ -39,8 +62,10 @@ def reward_setup(name: str) -> tuple[list[str], list[float]]:
     dài. Trọng số là float, cùng chỉ số với callback, và mọi callback có
     trọng số bằng nhau, 1.0.
     """
-    # Pseudo-code
-    # 1. Kiểm tra name -> ValueError.
-    # 2. names = các callback reward của profile, theo thứ tự trong rlvr/rewards.py
-    # 3. return names, [1.0] * len(names)
-    raise NotImplementedError("TODO CP3: reward_setup")
+    if name == "grpo":
+        names = ["correctness_reward", "format_reward"]
+    elif name == "dapo":
+        names = ["correctness_reward", "format_reward", "overlong_penalty"]
+    else:
+        raise ValueError("name must be 'grpo' or 'dapo'")
+    return names, [1.0] * len(names)
