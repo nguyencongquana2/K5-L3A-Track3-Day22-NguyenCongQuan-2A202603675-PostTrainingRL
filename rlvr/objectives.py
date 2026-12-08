@@ -1,5 +1,24 @@
 """Scalar exercises for grouped policy objectives."""
 
+import math
+
+
+def _is_finite(val: object) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+
+
+def _is_pos_int(val: object) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 1
+
+
+def _sample_std(values: list[float]) -> float:
+    n = len(values)
+    if n <= 1:
+        return 0.0
+    mean = sum(values) / n
+    var = sum((x - mean) ** 2 for x in values) / (n - 1)
+    return math.sqrt(var)
+
 
 def group_advantages(rewards: list[float], G: int, scale: str = "group",
                      eps: float = 1e-4) -> tuple[list[float], float]:
@@ -17,16 +36,46 @@ def group_advantages(rewards: list[float], G: int, scale: str = "group",
     mọi nhóm. Ngưỡng 1e-8 chỉ dùng để đếm, không thay mẫu số std + eps.
     Ví dụ [1, 0, 0, 1] với G=4 cho ±0.865875430 và tỷ lệ zero-std 0.0.
     """
-    # Pseudo-code
-    # 1. Kiểm tra miền tham số -> ValueError. rewards rỗng -> ([], 0.0).
-    # 2. Nếu scale="batch": batch_std = std mẫu (n - 1) của toàn bộ rewards.
-    # 3. Với mỗi nhóm G phần tử liên tiếp:
-    #        mean_g, std_g = trung bình và std mẫu của nhóm
-    #        nếu std (theo scale) <= 1e-8: đếm là nhóm zero-std
-    #        mẫu số: group -> std_g + eps, batch -> batch_std + eps, none -> 1
-    #        advantage_i = (r_i - mean_g) / mẫu số   (mẫu số = 0 -> 0)
-    # 4. return (advantages, số nhóm zero-std / số nhóm)
-    raise NotImplementedError("TODO CP2: group_advantages")
+    if not isinstance(rewards, list) or not all(_is_finite(r) for r in rewards):
+        raise ValueError("rewards must be a list of finite numbers")
+    if not _is_pos_int(G):
+        raise ValueError("G must be a positive int")
+    if len(rewards) % G != 0:
+        raise ValueError("len(rewards) must be a multiple of G")
+    if scale not in ("group", "batch", "none"):
+        raise ValueError("scale must be 'group', 'batch', or 'none'")
+    if not _is_finite(eps) or eps < 0.0:
+        raise ValueError("eps must be a finite non-negative number")
+
+    if not rewards:
+        return ([], 0.0)
+
+    vals = [float(r) for r in rewards]
+    batch_std = _sample_std(vals) if scale == "batch" else 0.0
+    num_groups = len(vals) // G
+    advantages: list[float] = []
+    zero_std_groups = 0
+
+    for i in range(0, len(vals), G):
+        group = vals[i : i + G]
+        mean_g = sum(group) / G
+        std_g = _sample_std(group)
+        ref_std = batch_std if scale == "batch" else std_g
+        if ref_std <= 1e-8:
+            zero_std_groups += 1
+        if scale == "group":
+            denom = std_g + float(eps)
+        elif scale == "batch":
+            denom = batch_std + float(eps)
+        else:
+            denom = 1.0
+
+        if denom == 0.0:
+            advantages.extend([0.0] * G)
+        else:
+            advantages.extend([(r - mean_g) / denom for r in group])
+
+    return (advantages, zero_std_groups / num_groups)
 
 
 def clipped_token_loss(ratio: float, adv: float, eps_low: float = 0.2,
@@ -39,11 +88,21 @@ def clipped_token_loss(ratio: float, adv: float, eps_low: float = 0.2,
     ratio * adv và clipped_ratio * adv, lấy min rồi đổi dấu. Ví dụ ratio=1.25,
     adv=1 với biên mặc định cho -1.2. Ratio=0.75, adv=-1 cho 0.8.
     """
-    # Pseudo-code
-    # 1. Kiểm tra miền -> ValueError. eps_high None -> dùng eps_low.
-    # 2. clipped = clamp(ratio, 1 - eps_low, 1 + eps_high)
-    # 3. return -min(ratio * adv, clipped * adv)
-    raise NotImplementedError("TODO CP2: clipped_token_loss")
+    if not _is_finite(ratio) or ratio < 0.0:
+        raise ValueError("ratio must be a finite non-negative number")
+    if not _is_finite(adv):
+        raise ValueError("adv must be a finite number")
+    if not _is_finite(eps_low) or eps_low < 0.0:
+        raise ValueError("eps_low must be a finite non-negative number")
+    if eps_high is not None and (not _is_finite(eps_high) or eps_high < 0.0):
+        raise ValueError("eps_high must be None or a finite non-negative number")
+
+    hi = float(eps_low) if eps_high is None else float(eps_high)
+    lo = float(eps_low)
+    r = float(ratio)
+    a = float(adv)
+    clipped = min(max(r, 1.0 - lo), 1.0 + hi)
+    return float(-min(r * a, clipped * a))
 
 
 def aggregate_loss(per_token: list[list[float]], mask: list[list[int]], loss_type: str) -> float:
@@ -58,9 +117,36 @@ def aggregate_loss(per_token: list[list[float]], mask: list[list[int]], loss_typ
     giữ, hoặc trả 0.0 nếu mẫu số bằng 0. Hai list rỗng trả 0.0.
     Ví dụ [[-1],[1,1,1]] với toàn mask 1 cho GRPO 0.0 và DAPO 0.5.
     """
-    # Pseudo-code
-    # 1. Kiểm tra hình dạng, kiểu, mask chỉ 0/1, loss_type -> ValueError.
-    # 2. kept_i = các token loss của completion i có mask = 1
-    # 3. grpo: trung bình mỗi completion (rỗng -> 0), rồi trung bình các completion
-    #    dapo: tổng mọi token giữ lại / tổng số token giữ lại (0 token -> 0.0)
-    raise NotImplementedError("TODO CP2: aggregate_loss")
+    if loss_type not in ("grpo", "dapo"):
+        raise ValueError("loss_type must be 'grpo' or 'dapo'")
+    if not isinstance(per_token, list) or not isinstance(mask, list) or len(per_token) != len(mask):
+        raise ValueError("per_token and mask must be lists of equal length")
+
+    for row_l, row_m in zip(per_token, mask):
+        if not isinstance(row_l, list) or not isinstance(row_m, list) or len(row_l) != len(row_m):
+            raise ValueError("Each row in per_token and mask must be lists of equal length")
+        if not all(_is_finite(x) for x in row_l):
+            raise ValueError("Token losses must be finite numbers")
+        if not all(isinstance(m, int) and not isinstance(m, bool) and m in (0, 1) for m in row_m):
+            raise ValueError("Mask values must be int 0 or 1")
+
+    if not per_token:
+        return 0.0
+
+    if loss_type == "grpo":
+        comp_means: list[float] = []
+        for row_l, row_m in zip(per_token, mask):
+            kept = [float(l) for l, m in zip(row_l, row_m) if m == 1]
+            comp_means.append(sum(kept) / len(kept) if kept else 0.0)
+        return sum(comp_means) / len(comp_means)
+
+    total_loss = 0.0
+    total_kept = 0
+    for row_l, row_m in zip(per_token, mask):
+        for l, m in zip(row_l, row_m):
+            if m == 1:
+                total_loss += float(l)
+                total_kept += 1
+    if total_kept == 0:
+        return 0.0
+    return total_loss / total_kept

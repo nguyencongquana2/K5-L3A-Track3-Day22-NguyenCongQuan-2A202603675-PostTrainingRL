@@ -1,5 +1,33 @@
 """Conversational reward callbacks for TRL."""
 
+from rlvr.verifiers import parse_final_line, verify_final_line
+
+
+def _is_nonneg_int(val: object) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
+def _extract_contents(completions) -> list[str]:
+    if not isinstance(completions, list):
+        raise ValueError("completions must be a list")
+    contents: list[str] = []
+    for item in completions:
+        if not isinstance(item, list) or len(item) != 1 or not isinstance(item[0], dict):
+            raise ValueError("Each completion must be a list of one message dict")
+        content = item[0].get("content")
+        if not isinstance(content, str):
+            raise ValueError("Message content must be a str")
+        contents.append(content)
+    return contents
+
+
+def _validate_completion_ids(completion_ids) -> None:
+    if not isinstance(completion_ids, list):
+        raise ValueError("completion_ids must be a list")
+    for ids in completion_ids:
+        if not isinstance(ids, list) or not all(_is_nonneg_int(tok) for tok in ids):
+            raise ValueError("Each item in completion_ids must be a list of non-negative ints")
+
 
 def correctness_reward(completions, answer, completion_ids, **kwargs) -> list[float]:
     """Trả điểm C1 theo thứ tự batch, xem slide 79.
@@ -16,15 +44,35 @@ def correctness_reward(completions, answer, completion_ids, **kwargs) -> list[fl
     Ví dụ [[{'content': 'Đáp số: 12'}]], ['12'], [[4, 1]] với EOS 1
     và max_len=2 trả [1.0].
     """
-    # Pseudo-code
-    # 1. Kiểm tra ba list cùng độ dài và cấu trúc completion -> ValueError.
-    # 2. eos = hợp của eos_token_id và eos_token_ids trong kwargs (bỏ None).
-    # 3. Với mỗi (completion, ans, ids):
-    #        text = completion[0]["content"]
-    #        truncated = len(ids) >= max_len và không có EOS nào trong ids
-    #        điểm = verify_final_line(text, ans, truncated)
-    # 4. return list điểm (float), đúng thứ tự batch.
-    raise NotImplementedError("TODO CP2: correctness_reward")
+    contents = _extract_contents(completions)
+    if not isinstance(answer, list) or not all(isinstance(a, str) for a in answer):
+        raise ValueError("answer must be a list of str")
+    _validate_completion_ids(completion_ids)
+    if not (len(contents) == len(answer) == len(completion_ids)):
+        raise ValueError("completions, answer, and completion_ids must have equal length")
+
+    max_len = kwargs.get("max_len", 128)
+    if not _is_nonneg_int(max_len) or max_len < 1:
+        raise ValueError("max_len must be a positive int")
+
+    eos_set: set[int] = set()
+    eos_single = kwargs.get("eos_token_id")
+    if eos_single is not None:
+        if not _is_nonneg_int(eos_single):
+            raise ValueError("eos_token_id must be a non-negative int")
+        eos_set.add(eos_single)
+
+    eos_multi = kwargs.get("eos_token_ids")
+    if eos_multi is not None:
+        if not isinstance(eos_multi, (list, tuple, set)) or not all(_is_nonneg_int(tok) for tok in eos_multi):
+            raise ValueError("eos_token_ids must be a sequence of non-negative ints")
+        eos_set.update(eos_multi)
+
+    scores: list[float] = []
+    for text, ans, ids in zip(contents, answer, completion_ids):
+        truncated = len(ids) >= max_len and not any(tok in eos_set for tok in ids)
+        scores.append(verify_final_line(text, ans, truncated))
+    return scores
 
 
 def format_reward(completions, **kwargs) -> list[float]:
@@ -35,10 +83,8 @@ def format_reward(completions, **kwargs) -> list[float]:
     parse được và 0.0 trong các ca còn lại, giữ nguyên thứ tự. Batch rỗng trả [].
     Ví dụ content 'Đáp số: -12' được 0.1 dù đáp án thật là 12.
     """
-    # Pseudo-code
-    # 1. Kiểm tra cấu trúc completion như correctness_reward.
-    # 2. Mỗi completion: 0.1 nếu parse_final_line(content) không phải None, ngược lại 0.0
-    raise NotImplementedError("TODO CP2: format_reward")
+    contents = _extract_contents(completions)
+    return [0.1 if parse_final_line(text) is not None else 0.0 for text in contents]
 
 
 def overlong_penalty(completion_ids, max_len: int = 128, cache: int = 16, **kwargs) -> list[float]:
@@ -51,11 +97,20 @@ def overlong_penalty(completion_ids, max_len: int = 128, cache: int = 16, **kwar
     tại max_len, và giữ -1.0 sau đó. List token rỗng nhận 0.0.
     Ví dụ các độ dài 112, 120, 128, 129 cho 0.0, -0.5, -1.0, -1.0.
     """
-    # Pseudo-code
-    # 1. Kiểm tra max_len, cache, token ID -> ValueError.
-    # 2. start = max_len - cache
-    # 3. Với mỗi list ids, L = len(ids):
-    #        L <= start      -> 0.0
-    #        start < L < max_len -> giảm tuyến tính từ 0 về -1
-    #        L >= max_len    -> -1.0
-    raise NotImplementedError("TODO CP2: overlong_penalty")
+    _validate_completion_ids(completion_ids)
+    if not _is_nonneg_int(max_len) or max_len < 1:
+        raise ValueError("max_len must be a positive int")
+    if not _is_nonneg_int(cache) or not (1 <= cache <= max_len):
+        raise ValueError("cache must be an int with 1 <= cache <= max_len")
+
+    start = max_len - cache
+    penalties: list[float] = []
+    for ids in completion_ids:
+        length = len(ids)
+        if length <= start:
+            penalties.append(0.0)
+        elif length >= max_len:
+            penalties.append(-1.0)
+        else:
+            penalties.append(float(-(length - start) / cache))
+    return penalties
